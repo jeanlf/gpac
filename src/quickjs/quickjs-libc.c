@@ -2225,8 +2225,13 @@ static int64_t get_time_ms(void)
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000 + (ts.tv_nsec / 1000000);
 }
+static int64_t get_time_ns(void)
+{
+	struct timespec ts;
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
 
-/* CHECKME
 #elif defined(_WIN32) && defined(_MSC_VER)
 //more portable, but does not work if the date is updated
 static int64_t get_time_ms(void)
@@ -2235,16 +2240,12 @@ static int64_t get_time_ms(void)
 
 	_ftime(&tb);
 	return (int64_t)tb.time * 1000 + (tb.millitm);
-
 }
-*/
-
 static int64_t get_time_ns(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (uint64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+	return gf_sys_clock_high_res() * 1000;
 }
+
 #else
 /* more portable, but does not work if the date is updated */
 static int64_t get_time_ms(void)
@@ -2560,8 +2561,10 @@ static int js_os_poll(JSContext *ctx)
             }
         }
     } else {
-        min_delay = -1;
-    }
+		//min_delay = -1;
+		//we need to exit - max 1sec wait
+		min_delay = 1000;
+	}
 
     count = 0;
     list_for_each(el, &ts->os_rw_handlers) {
@@ -2575,7 +2578,7 @@ static int js_os_poll(JSContext *ctx)
 
     list_for_each(el, &ts->port_list) {
         JSWorkerMessageHandler *port = list_entry(el, JSWorkerMessageHandler, link);
-        if (JS_IsNull(port->on_message_func))
+		if (JS_IsNull(port->on_message_func))
             continue;
         handles[count++] = port->recv_pipe->waker.handle;
         if (count == (int)countof(handles))
@@ -2609,12 +2612,17 @@ static int js_os_poll(JSContext *ctx)
                 }
             }
         }
-    } else {
-        Sleep(min_delay);
     }
- done:
+
+	//do not block if main thread !
+	if (!ts->recv_pipe || ts->terminated) {
+		return -1;
+	}
+
+done:
     return 0;
 }
+
 
 #else
 
@@ -3735,6 +3743,14 @@ static JSValue js_os_waitpid(JSContext *ctx, JSValueConst this_val, int argc, JS
 	return obj;
 }
 
+/* getpid() -> pid */
+static JSValue js_os_getpid(JSContext *ctx, JSValueConst this_val,
+	int argc, JSValueConst *argv)
+{
+	return JS_NewInt32(ctx, GetCurrentProcessId());
+}
+
+
 /* kill(pid, sig) */
 static JSValue js_os_kill(JSContext *ctx, JSValueConst this_val,
 	int argc, JSValueConst *argv)
@@ -4248,7 +4264,7 @@ static JSValue js_worker_set_onmessage(JSContext *ctx, JSValueConst this_val,
     port = worker->msg_handler;
     if (JS_IsNull(func)) {
         if (port) {
-            js_free_port(rt, port);
+			js_free_port(rt, port);
             worker->msg_handler = NULL;
         }
     } else {
